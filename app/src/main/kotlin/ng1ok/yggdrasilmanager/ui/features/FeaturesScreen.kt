@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
@@ -75,7 +76,7 @@ private data class FeatureItem(
 
 /**
  * Tools that stream core events are the reason to open this screen, so they get
- * full cards; the two environment rewrites are set-and-forget and sit below as
+ * full cards; environment rewrites are set-and-forget and sit below as
  * lighter rows.
  */
 private data class ToolGroup(
@@ -114,6 +115,11 @@ private val toolGroups = listOf(
                 destination = AppDestination.Maps,
                 icon = Icons.Default.Map,
                 summary = "隱藏或改寫記憶體映射"
+            ),
+            FeatureItem(
+                destination = AppDestination.CaTrust,
+                icon = Icons.Default.VerifiedUser,
+                summary = "選擇 App 並同步使用者 CA"
             )
         )
     )

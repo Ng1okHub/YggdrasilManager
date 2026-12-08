@@ -7,6 +7,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import ng1ok.yggdrasilmanager.ui.features.FeaturesScreen
 import ng1ok.yggdrasilmanager.ui.hidedbg.HideDbgScreen
+import ng1ok.yggdrasilmanager.ui.ca.CaTrustScreen
 import ng1ok.yggdrasilmanager.ui.home.HomeScreen
 import ng1ok.yggdrasilmanager.ui.hwbp.HwbpScreen
 import ng1ok.yggdrasilmanager.ui.maps.MapsScreen
@@ -30,6 +31,7 @@ fun NavGraph(navController: NavHostController, modifier: Modifier = Modifier) {
         composable(AppDestination.Syscall.route) { SyscallScreen() }
         composable(AppDestination.HideDbg.route) { HideDbgScreen() }
         composable(AppDestination.Maps.route) { MapsScreen() }
+        composable(AppDestination.CaTrust.route) { CaTrustScreen() }
         composable(AppDestination.SelfTest.route) { SelfTestScreen() }
     }
 }

@@ -7,6 +7,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import ng1ok.yggdrasilmanager.data.YggdrasilRepository
+import ng1ok.yggdrasilmanager.data.ca.CaTrustOperations
+import ng1ok.yggdrasilmanager.data.ca.RootCaTrustOperations
 import ng1ok.yggdrasilmanager.data.hidedbg.HideDbgConfigStore
 import ng1ok.yggdrasilmanager.data.hidedbg.HideDbgMutationCoordinator
 import ng1ok.yggdrasilmanager.data.hidedbg.InstalledAppsSource
@@ -27,6 +29,10 @@ class App : Application() {
     lateinit var installedAppsSource: InstalledAppsSource
         private set
 
+    /** Shared root client serializes CA queries and PEM publication across screens. */
+    lateinit var caTrustOperations: CaTrustOperations
+        private set
+
     lateinit var hwbpConfigStore: HwbpConfigStore
         private set
 
@@ -45,6 +51,7 @@ class App : Application() {
             applicationScope = applicationScope
         )
         installedAppsSource = PackageManagerInstalledAppsSource(packageManager)
+        caTrustOperations = RootCaTrustOperations(this)
         hwbpConfigStore = SharedPreferencesHwbpConfigStore(
             getSharedPreferences(
                 SharedPreferencesHwbpConfigStore.FILE_NAME,

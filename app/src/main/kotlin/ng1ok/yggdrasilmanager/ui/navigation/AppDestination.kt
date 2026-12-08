@@ -17,6 +17,7 @@ enum class AppDestination(
     Syscall("syscall", "Arm64 Syscall Observe", false),
     HideDbg("hidedbg", "Hide DBG", false),
     Maps("maps", "Hide Maps", false),
+    CaTrust("ca-trust", "CA trust", false),
     SelfTest("selftest", "模組自測", false);
 
     val showBackButton: Boolean

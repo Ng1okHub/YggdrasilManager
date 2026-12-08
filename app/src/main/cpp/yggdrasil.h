@@ -38,20 +38,51 @@ typedef uint32_t u32;
 #define PR_YGGDRASIL_LABEL_SPOOF     0x5947000F
 #define PR_YGGDRASIL_FREEZE          0x59470010
 #define PR_YGGDRASIL_SYSCALL_TRAMPOLINE 0x59470011
+#define PR_YGGDRASIL_CA_TRUST         0x59470012
 
 /* Cleaner alias for the maps presentation policy (same command value). */
 #define PR_YGGDRASIL_MAPS_POLICY     PR_YGGDRASIL_HIDE_MAPS
 
 /* Version code returned by PR_YGGDRASIL_GET_VERSION: (major << 16) | (minor << 8) | patch */
 #define YGG_VERSION_MAJOR  2
-#define YGG_VERSION_MINOR  4
-#define YGG_VERSION_PATCH  1
+#define YGG_VERSION_MINOR  5
+#define YGG_VERSION_PATCH  0
 #define YGG_VERSION_CODE   ((YGG_VERSION_MAJOR << 16) | (YGG_VERSION_MINOR << 8) | YGG_VERSION_PATCH)
 
 #define YGG__STR(x)        #x
 #define YGG__XSTR(x)       YGG__STR(x)
 #define YGG_VERSION_STRING \
     YGG__XSTR(YGG_VERSION_MAJOR) "." YGG__XSTR(YGG_VERSION_MINOR) "." YGG__XSTR(YGG_VERSION_PATCH)
+
+/* CA trust ABI v1, shared with Yggdrasil 2.5.0's userspace client. */
+#define YGG_CA_ABI_VERSION           1U
+#define YGG_CA_PATH_MAX              256U
+#define YGG_CA_MAX_RULES             128U
+#define YGG_CA_MAX_UIDS              64U
+#define YGG_CA_SYSTEM_DIR            "/system/etc/security/cacerts"
+#define YGG_CA_APEX_DIR              "/apex/com.android.conscrypt/cacerts"
+
+enum ygg_ca_op {
+    YGG_CA_OP_REPLACE = 1,
+    YGG_CA_OP_QUERY = 2,
+};
+
+struct ygg_ca_rule {
+    char virtual_path[YGG_CA_PATH_MAX];
+    char backing_path[YGG_CA_PATH_MAX];
+};
+
+/* Root only. REPLACE publishes all rules for one full Android UID atomically;
+ * count=0 clears them. QUERY returns the count and copies into rules. */
+struct ygg_ca_request {
+    uint32_t size;
+    uint32_t version;
+    uint32_t op;
+    uint32_t uid;
+    uint32_t count;
+    uint32_t reserved;
+    uint64_t rules;
+};
 
 #define YGG_HIDE_DBG_F_TARGET_UID    (1U << 0)
 
