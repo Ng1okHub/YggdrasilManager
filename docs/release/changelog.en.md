@@ -4,6 +4,12 @@
 
 Manager versions follow Semantic Versioning and are independent of the Yggdrasil KPM module version. Android update ordering uses the separate, increasing `versionCode` in `version.properties`.
 
+## [1.1.0] - 2026-12-08
+
+- Add per-app user CA trust management with batch selection, shared UID handling, certificate details and live kernel rules.
+- Publish CA aliases to both system and available APEX stores on Android 14 and later, allocating hash suffixes independently for Java and Flutter trust.
+- Share one managed PEM per certificate across aliases, avoiding duplicate file creation failures while preserving update, removal and rollback behavior.
+
 ## [1.0.0] - 2026-11-27
 
 - Manage arm64 syscall observation, hardware breakpoints, Hide DBG and Hide Maps.

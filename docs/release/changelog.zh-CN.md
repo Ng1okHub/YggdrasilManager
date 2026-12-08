@@ -4,6 +4,12 @@
 
 Manager 版本遵循语义化版本规范（SemVer），与 Yggdrasil KPM 模块版本分开管理。Android 更新顺序由 `version.properties` 中独立且递增的 `versionCode` 决定。
 
+## [1.1.0] - 2026-12-08
+
+- 新增每 App 用户 CA trust 管理，支持批量选择、共享 UID 处理、证书详情与实时内核规则查看。
+- Android 14 及以上同时发布 system 与存在的 APEX CA alias，各目录独立分配 hash suffix，支持 Java 与 Flutter 信任。
+- 同一证书的多条 alias 共用一份 managed PEM，修复重复创建文件失败，并保留更新、移除与失败回滚行为。
+
 ## [1.0.0] - 2026-11-27
 
 - 管理 arm64 系统调用观察、硬件断点、Hide DBG 与 Hide Maps。
