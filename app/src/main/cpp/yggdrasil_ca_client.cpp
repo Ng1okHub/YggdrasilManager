@@ -794,6 +794,55 @@ static int ca_add_rule(std::vector<ygg_ca_rule> *rules,
     return 0;
 }
 
+struct ca_managed_certificate {
+    std::vector<unsigned char> der;
+    std::string path;
+};
+
+static int ca_publish_certificate(const std::vector<unsigned char> &der,
+                                   const std::string &hash,
+                                   const std::string &managed_dir,
+                                   bool write_managed,
+                                   std::vector<ca_managed_certificate> *certificates,
+                                   std::vector<std::string> *staged,
+                                   std::string *published)
+{
+    for (const auto &certificate : *certificates) {
+        if (certificate.der == der) {
+            *published = certificate.path;
+            return 0;
+        }
+    }
+    unsigned int index = 0;
+    for (;;) {
+        *published = managed_dir + "/" + hash + "." + std::to_string(index++);
+        if (std::none_of(certificates->begin(), certificates->end(),
+                         [&](const ca_managed_certificate &certificate) {
+                             return certificate.path == *published;
+                         }))
+            break;
+    }
+    if (published->size() >= YGG_CA_PATH_MAX) {
+        fprintf(stderr, "Managed CA path exceeds %u bytes: %s\n",
+                YGG_CA_PATH_MAX - 1, published->c_str());
+        return -1;
+    }
+    if (write_managed) {
+        if (!ca_write_pem(*published, der)) {
+            fprintf(stderr, "Unable to publish managed PEM copy: %s\n", published->c_str());
+            return -1;
+        }
+        if (staged)
+            staged->push_back(*published);
+        if (ca_restorecon(*published)) {
+            unlink(published->c_str());
+            return -1;
+        }
+    }
+    certificates->push_back({der, *published});
+    return 0;
+}
+
 static int ca_plan_managed(uint32_t uid, std::string system_dir,
                            const std::string &source_dir,
                            const std::string &managed_dir,
@@ -802,33 +851,39 @@ static int ca_plan_managed(uint32_t uid, std::string system_dir,
                            bool write_managed,
                            int sdk = ca_android_sdk())
 {
-    std::vector<std::string> system_names;
+    struct ca_store {
+        std::string directory;
+        std::set<std::string> occupied;
+    };
+    std::vector<ca_store> stores;
+    std::vector<ca_managed_certificate> certificates;
     std::vector<std::string> source_names;
-    std::set<std::string> occupied;
     std::string removed_dir = "/data/misc/user/" + std::to_string(uid / 100000) +
                               "/cacerts-removed";
 
     if (system_dir.empty()) {
-        system_dir = YGG_CA_SYSTEM_DIR;
-        // Android 13 may ship APEX certificates while Conscrypt still uses /system.
+        stores.push_back({YGG_CA_SYSTEM_DIR, {}});
         if (!sdk || sdk >= 34) {
             int present = ca_present(YGG_CA_APEX_DIR);
             if (present < 0)
                 return -1;
-            if (present && ca_entries(YGG_CA_APEX_DIR, &system_names))
-                return -1;
-            if (!system_names.empty())
-                system_dir = YGG_CA_APEX_DIR;
-            system_names.clear();
+            if (present)
+                stores.push_back({YGG_CA_APEX_DIR, {}});
         }
-    }
-    if (system_dir != YGG_CA_SYSTEM_DIR && system_dir != YGG_CA_APEX_DIR) {
+    } else if (system_dir != YGG_CA_SYSTEM_DIR && system_dir != YGG_CA_APEX_DIR) {
         fprintf(stderr, "--system-dir must name a supported system CA directory\n");
         return -1;
+    } else {
+        stores.push_back({system_dir, {}});
     }
-    if (ca_entries(system_dir, &system_names) || ca_entries(source_dir, &source_names))
+    for (auto &store : stores) {
+        std::vector<std::string> names;
+        if (ca_entries(store.directory, &names))
+            return -1;
+        store.occupied.insert(names.begin(), names.end());
+    }
+    if (ca_entries(source_dir, &source_names))
         return -1;
-    occupied.insert(system_names.begin(), system_names.end());
 
     for (const auto &name : source_names) {
         struct stat st;
@@ -867,47 +922,36 @@ static int ca_plan_managed(uint32_t uid, std::string system_dir,
                     backing.c_str());
             return -1;
         }
-        std::string candidate;
-        unsigned int index;
-        for (index = 0; index < 65536; index++) {
-            candidate = name.substr(0, 8) + "." + std::to_string(index);
-            if (!occupied.count(candidate))
-                break;
-        }
-        if (index == 65536) {
-            fprintf(stderr, "No free CA suffix for %s\n", name.c_str());
-            return -1;
-        }
-        int removed = ca_present(removed_dir + "/" + candidate);
-        if (removed < 0)
-            return -1;
-        if (removed) {
-            fprintf(stderr, "CA slot %s is marked removed for user %u; restore it before syncing\n",
-                    candidate.c_str(), uid / 100000);
-            return -1;
-        }
         std::string published = backing;
-        if (!managed_dir.empty()) {
-            published = managed_dir + "/" + candidate;
-            if (published.size() >= YGG_CA_PATH_MAX) {
-                fprintf(stderr, "Managed CA path exceeds %u bytes: %s\n",
-                        YGG_CA_PATH_MAX - 1, published.c_str());
+        if (!managed_dir.empty() &&
+            ca_publish_certificate(der, certificate_hash, managed_dir, write_managed,
+                                    &certificates, staged, &published))
+            return -1;
+        for (auto &store : stores) {
+            std::string candidate;
+            unsigned int index;
+            for (index = 0; index < 65536; index++) {
+                candidate = certificate_hash + "." + std::to_string(index);
+                if (!store.occupied.count(candidate))
+                    break;
+            }
+            if (index == 65536) {
+                fprintf(stderr, "No free CA suffix for %s in %s\n",
+                        name.c_str(), store.directory.c_str());
                 return -1;
             }
-            if (write_managed) {
-                if (!ca_write_pem(published, der) || ca_restorecon(published)) {
-                    fprintf(stderr, "Unable to publish managed PEM copy: %s\n",
-                            published.c_str());
-                    unlink(published.c_str());
-                    return -1;
-                }
-                if (staged)
-                    staged->push_back(published);
+            int removed = ca_present(removed_dir + "/" + candidate);
+            if (removed < 0)
+                return -1;
+            if (removed) {
+                fprintf(stderr, "CA slot %s is marked removed for user %u; restore it before syncing\n",
+                        candidate.c_str(), uid / 100000);
+                return -1;
             }
+            if (ca_add_rule(rules, store.directory + "/" + candidate, published))
+                return -1;
+            store.occupied.insert(candidate);
         }
-        if (ca_add_rule(rules, system_dir + "/" + candidate, published))
-            return -1;
-        occupied.insert(candidate);
     }
     return 0;
 }
@@ -1020,10 +1064,10 @@ int ygg_ca_client_main(int argc, char **argv)
                         managed_dir.c_str());
                 return 1;
             }
+            std::vector<ca_managed_certificate> certificates;
             for (size_t i = 0; i < paths.size(); i += 2) {
                 std::string name = paths[i].substr(paths[i].find_last_of('/') + 1);
-                std::string destination = (dry_run ? managed_dir + "/planned" : generation) +
-                                          "/" + name;
+                std::string destination;
                 std::vector<unsigned char> der;
                 if (!ygg_ca_filename_valid(name.c_str()) ||
                     !ca_read_certificate(paths[i + 1], &der)) {
@@ -1042,16 +1086,10 @@ int ygg_ca_client_main(int argc, char **argv)
                         ca_discard_generation(generation, staged);
                     return 1;
                 }
-                if (!dry_run) {
-                    if (!ca_write_pem(destination, der) || ca_restorecon(destination)) {
-                        fprintf(stderr, "Unable to publish managed PEM copy: %s\n",
-                                destination.c_str());
-                        ca_discard_generation(generation, staged);
-                        return 1;
-                    }
-                    staged.push_back(destination);
-                }
-                if (ca_add_rule(&rules, paths[i], destination)) {
+                if (ca_publish_certificate(der, certificate_hash,
+                                            dry_run ? managed_dir + "/planned" : generation,
+                                            !dry_run, &certificates, &staged, &destination) ||
+                    ca_add_rule(&rules, paths[i], destination)) {
                     if (!generation.empty())
                         ca_discard_generation(generation, staged);
                     return 1;

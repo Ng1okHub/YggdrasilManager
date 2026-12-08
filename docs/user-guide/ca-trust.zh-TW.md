@@ -10,6 +10,8 @@
 
 同步確認視窗預設勾選「修復 CA 目錄權限與 SELinux label」，使用 client 的 `--repair-permissions`：將預設使用者 CA 目錄設為 0755、憑證設為 0644，並執行 `restorecon`。如果已自行管理權限，可取消勾選。
 
+Android 14 以上預設同時發布 `/system/etc/security/cacerts` 與存在的 `/apex/com.android.conscrypt/cacerts` alias，讓 Java／Conscrypt 與仍讀取 system 目錄的 Flutter 共用 CA。兩個目錄分別分配可用的 hash suffix；同一憑證共用一份 managed PEM，因此 alias 數量可能多於憑證數量。CLI 指定 `--system-dir` 時只發布指定目錄。
+
 「使用者 CA」顯示目前 Android 使用者已安裝的 CA、有效期限，以及已套用至多少個 UID。點選 CA 可查看 Subject、Issuer、SHA-256 與來源路徑。無法解析的檔案會保留在清單並標示錯誤；Android 的空白 CA slot 不會列為憑證。
 
 點選 App 的規則狀態，可查看核心回報的 virtual path、backing path 與 backing CA 的 SHA-256。已安裝清單與 managed PEM 副本使用憑證指紋比對，不依賴檔名或 hash suffix 相同。無法讀回核心時，介面顯示「規則狀態未知」並保留錯誤。
