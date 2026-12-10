@@ -26,14 +26,16 @@ import ng1ok.yggdrasilmanager.data.hidedbg.findSharedUids
 data class CaTrustUiState(
     val apps: List<InstalledApp> = emptyList(),
     val selectedUids: Set<Int> = emptySet(),
+    /** Missing UIDs are unknown; an empty list is a confirmed absence of rules. */
     val rules: Map<Int, List<CaAlias>> = emptyMap(),
+    val loadingRuleUids: Set<Int> = emptySet(),
+    val failedRuleUids: Set<Int> = emptySet(),
     val certificates: List<UserCertificate> = emptyList(),
     val query: String = "",
     val filter: AppFilter = AppFilter.ALL,
     val loading: Boolean = false,
     val busy: Boolean = false,
     val appsKnown: Boolean = false,
-    val rulesKnown: Boolean = false,
     val certificatesKnown: Boolean = false,
     val repairPermissions: Boolean = true,
     val errors: List<String> = emptyList(),
@@ -45,6 +47,7 @@ data class CaTrustUiState(
                 .thenByDescending { rules[it.uid].orEmpty().isNotEmpty() })
     val sharedUids: Set<Int> get() = findSharedUids(apps)
     val selectedAppCount: Int get() = apps.count { it.uid in selectedUids }
+    val selectedRulesKnown: Boolean get() = selectedUids.all { it in rules }
 }
 
 /** Loads live CA state and applies batch changes once per shared UID. */
@@ -58,12 +61,12 @@ class CaTrustViewModel(
 
     init { refresh() }
 
-    /** Refreshes apps, user CAs and kernel rules without applying saved policy. */
+    /** Refreshes inventory, invalidates cached rules and reloads only selected UIDs. */
     fun refresh() {
-        if (_uiState.value.loading || _uiState.value.busy) return
+        if (_uiState.value.loading || _uiState.value.busy || _uiState.value.loadingRuleUids.isNotEmpty()) return
         _uiState.update {
             it.copy(loading = true, errors = emptyList(), appsKnown = false,
-                rulesKnown = false, certificatesKnown = false)
+                rules = emptyMap(), failedRuleUids = emptySet(), certificatesKnown = false)
         }
         viewModelScope.launch {
             try {
@@ -75,7 +78,7 @@ class CaTrustViewModel(
                     }
                 }
                 loadCertificates()
-                loadRules()
+                loadRules(_uiState.value.selectedUids)
             } finally { _uiState.update { it.copy(loading = false) } }
         }
     }
@@ -91,6 +94,17 @@ class CaTrustViewModel(
         val state = _uiState.value
         if (state.busy || state.loading || !state.appsKnown || state.apps.none { it.uid == uid }) return
         _uiState.update { it.copy(selectedUids = if (uid in it.selectedUids) it.selectedUids - uid else it.selectedUids + uid) }
+        if (uid !in state.selectedUids) requestRules(uid)
+    }
+
+    /** Loads [uid]'s live rules on demand, reusing cached or in-flight shared-UID queries. */
+    fun requestRules(uid: Int) {
+        val state = _uiState.value
+        if (state.loading || state.busy || !state.appsKnown || state.apps.none { it.uid == uid } ||
+            uid in state.rules || uid in state.loadingRuleUids) return
+        // Reserve before launching so rapid clicks on apps sharing a UID issue one query.
+        _uiState.update { it.copy(loadingRuleUids = it.loadingRuleUids + uid, failedRuleUids = it.failedRuleUids - uid) }
+        viewModelScope.launch { loadRules(setOf(uid)) }
     }
 
     /** Clears the pending selection without changing any kernel rules. */
@@ -110,9 +124,9 @@ class CaTrustViewModel(
 
     private fun mutate(clear: Boolean) {
         val state = _uiState.value
-        if (state.busy || state.loading || !state.appsKnown || state.selectedUids.isEmpty() || !state.rulesKnown) return
+        if (state.busy || state.loading || !state.appsKnown || state.selectedUids.isEmpty() || !state.selectedRulesKnown) return
         if (!clear && (!state.certificatesKnown || state.certificates.isEmpty())) return
-        val targets = state.selectedUids.sorted()
+        val targets = state.selectedUids.sorted().toSet()
         _uiState.update { it.copy(busy = true, errors = emptyList(), message = null) }
         viewModelScope.launch {
             var succeeded = 0
@@ -123,9 +137,9 @@ class CaTrustViewModel(
                         }) succeeded++
                 }
                 // Re-query even after failure: a batch is atomic per UID, never across UIDs.
-                _uiState.update { it.copy(rulesKnown = false, certificatesKnown = false) }
+                _uiState.update { it.copy(rules = it.rules - targets, certificatesKnown = false) }
                 loadCertificates()
-                loadRules()
+                loadRules(targets)
                 _uiState.update {
                     it.copy(message = "已${if (clear) "移除" else "同步"} $succeeded/${targets.size} 個 UID 的 CA 規則；請重新啟動目標 App。")
                 }
@@ -140,11 +154,18 @@ class CaTrustViewModel(
         }
     }
 
-    private suspend fun loadRules() {
-        if (!_uiState.value.appsKnown) return
-        attempt("無法讀取 CA 規則") {
-            val snapshot = operations.rules(_uiState.value.apps.map(InstalledApp::uid).toSet())
-            _uiState.update { it.copy(rules = snapshot.rules, rulesKnown = true) }
+    private suspend fun loadRules(uids: Set<Int>) {
+        if (!_uiState.value.appsKnown || uids.isEmpty()) return
+        _uiState.update { it.copy(rules = it.rules - uids,
+            loadingRuleUids = it.loadingRuleUids + uids, failedRuleUids = it.failedRuleUids - uids) }
+        try {
+            val succeeded = attempt("無法讀取 CA 規則（UID ${uids.sorted().joinToString()}）") {
+                val snapshot = operations.rules(uids)
+                _uiState.update { it.copy(rules = it.rules + snapshot.rules) }
+            }
+            if (!succeeded) _uiState.update { it.copy(failedRuleUids = it.failedRuleUids + uids) }
+        } finally {
+            _uiState.update { it.copy(loadingRuleUids = it.loadingRuleUids - uids) }
         }
     }
 

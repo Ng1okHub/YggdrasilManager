@@ -95,8 +95,9 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                         Text("將已安裝的使用者 CA 套用至指定 App", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = vm::refresh, enabled = !state.loading && !state.busy) {
-                        Icon(Icons.Default.Refresh, "重新整理 App、CA 與規則")
+                    IconButton(onClick = vm::refresh,
+                        enabled = !state.loading && !state.busy && state.loadingRuleUids.isEmpty()) {
+                        Icon(Icons.Default.Refresh, "重新整理 App、CA 與所選規則")
                     }
                 }
                 TabRow(selectedTabIndex = tab) {
@@ -105,7 +106,9 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                         Text("使用者 CA${if (state.certificatesKnown) " (${state.certificates.size})" else ""}")
                     })
                 }
-                AnimatedVisibility(state.loading || state.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                AnimatedVisibility(state.loading || state.busy || state.loadingRuleUids.isNotEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 if (tab == 0) {
                     LazyColumn(
                         modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp),
@@ -138,13 +141,18 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                         items(state.visibleApps, key = InstalledApp::packageName) { app ->
                             AppRow(app = app, selected = app.uid in state.selectedUids,
                                 shared = app.uid in state.sharedUids,
-                                status = if (!state.rulesKnown) "規則狀態未知" else {
-                                    val aliases = state.rules[app.uid].orEmpty()
-                                    if (aliases.isEmpty()) "未套用" else "已套用 ${aliases.size} 個 CA alias" +
-                                        if (aliases.any { it.sha256 == null }) " · 含無法讀取的 CA" else ""
+                                status = when {
+                                    app.uid in state.loadingRuleUids -> "正在讀取規則…"
+                                    app.uid in state.failedRuleUids -> "規則狀態未知"
+                                    app.uid !in state.rules -> "尚未查詢 · 點此查看規則"
+                                    else -> {
+                                        val aliases = state.rules[app.uid].orEmpty()
+                                        if (aliases.isEmpty()) "未套用" else "已套用 ${aliases.size} 個 CA alias" +
+                                            if (aliases.any { it.sha256 == null }) " · 含無法讀取的 CA" else ""
+                                    }
                                 },
-                                applied = state.rulesKnown && state.rules[app.uid].orEmpty().isNotEmpty(),
-                                warning = state.rulesKnown && state.rules[app.uid].orEmpty().any { it.sha256 == null },
+                                applied = state.rules[app.uid].orEmpty().isNotEmpty(),
+                                warning = state.rules[app.uid].orEmpty().any { it.sha256 == null },
                                 enabled = state.appsKnown && !state.loading && !state.busy,
                                 modifier = Modifier.animateItem(),
                                 onToggle = { vm.toggleUid(app.uid) },
@@ -162,12 +170,12 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { pendingClear = true }, modifier = Modifier.weight(1f),
-                                    enabled = state.appsKnown && state.rulesKnown && !state.busy && !state.loading &&
+                                    enabled = state.appsKnown && state.selectedRulesKnown && !state.busy && !state.loading &&
                                         state.selectedUids.isNotEmpty()) {
                                     Text("移除規則")
                                 }
                                 Button(onClick = { pendingClear = false }, modifier = Modifier.weight(1f),
-                                    enabled = state.appsKnown && state.rulesKnown && state.certificatesKnown &&
+                                    enabled = state.appsKnown && state.selectedRulesKnown && state.certificatesKnown &&
                                         state.certificates.isNotEmpty() &&
                                         !state.busy && !state.loading && state.selectedUids.isNotEmpty()) { Text("同步 CA") }
                             }
@@ -183,7 +191,7 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                             item { Text("尚未安裝使用者 CA", style = MaterialTheme.typography.titleMedium) }
                         }
                         items(state.certificates, key = UserCertificate::path) { cert ->
-                            val applied = if (state.rulesKnown && cert.sha256.isNotBlank()) state.rules.count { (_, rules) ->
+                            val applied = if (state.rules.isNotEmpty() && cert.sha256.isNotBlank()) state.rules.count { (_, rules) ->
                                 rules.any { it.sha256 == cert.sha256 }
                             } else null
                             Surface(onClick = { certificate = cert }, shape = MaterialTheme.shapes.medium,
@@ -194,7 +202,11 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                                     Text(cert.error ?: certificateValidity(cert), color = if (cert.error != null)
                                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodyMedium)
-                                    Text(if (applied == null) "套用狀態未知" else "已套用至 $applied 個 UID",
+                                    Text(when {
+                                        cert.sha256.isBlank() -> "套用狀態未知"
+                                        applied == null -> "尚未查詢 App 規則"
+                                        else -> "已查詢 ${state.rules.size} 個 UID，其中 $applied 個已套用"
+                                    },
                                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -238,11 +250,21 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
         }
     }
     ruleApp?.let { app ->
+        LaunchedEffect(app.uid, state.loading, state.busy) { vm.requestRules(app.uid) }
         DetailsDialog("${app.label} 的 CA 規則", onDismiss = { ruleApp = null }) {
             Text("${app.packageName}\nUID ${app.uid}")
-            if (!state.rulesKnown) Text("規則狀態未知，請重新整理。")
-            else if (state.rules[app.uid].orEmpty().isEmpty()) Text("未套用 CA 規則")
-            if (state.rulesKnown) state.rules[app.uid].orEmpty().forEach { alias ->
+            when {
+                app.uid in state.loadingRuleUids -> Text("正在讀取規則…")
+                app.uid in state.failedRuleUids -> {
+                    Text("規則狀態未知。")
+                    TextButton(onClick = { vm.requestRules(app.uid) }, enabled = !state.loading && !state.busy) {
+                        Text("重試")
+                    }
+                }
+                app.uid !in state.rules -> Text("尚未查詢規則")
+                state.rules[app.uid].orEmpty().isEmpty() -> Text("未套用 CA 規則")
+            }
+            state.rules[app.uid].orEmpty().forEach { alias ->
                 Text("${alias.virtualPath}\n→ ${alias.backingPath}\nSHA-256\n${alias.sha256 ?: "無法讀取 backing CA"}")
             }
             Text("此處顯示核心 alias 規則；App 自訂 trust store 或 certificate pinning 仍可能拒絕連線。")
