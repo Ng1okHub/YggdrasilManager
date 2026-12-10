@@ -5,6 +5,12 @@ import ng1ok.yggdrasilmanager.data.model.HwbpBacktraceFrame
 
 interface YggdrasilNativeApi {
     fun checkAvailable(): Boolean
+    /**
+     * Runs the CA client with arguments excluding argv[0].
+     * @param arguments CA command and arguments.
+     * @return Two strings: the exit code, then captured stdout and stderr.
+     */
+    fun caClientRun(arguments: Array<String>): Array<String>
     fun getVersion(): Long
     fun hwbpObserve(pid: Int, targetAddr: Long, mode: Int, len: Int, flags: Int, stackSize: Int): Int
     fun hwbpUnobserve(pid: Int, targetAddr: Long): Int
@@ -140,6 +146,12 @@ object YggdrasilNative : YggdrasilNativeApi {
     }
 
     external override fun checkAvailable(): Boolean
+    /**
+     * Runs in the calling process; privileged CA operations require root.
+     * @param arguments CA command and arguments, excluding argv[0].
+     * @return Two strings: the exit code, then captured stdout and stderr.
+     */
+    external override fun caClientRun(arguments: Array<String>): Array<String>
     external override fun getVersion(): Long
     external override fun hwbpObserve(pid: Int, targetAddr: Long, mode: Int, len: Int, flags: Int, stackSize: Int): Int
     external override fun hwbpUnobserve(pid: Int, targetAddr: Long): Int

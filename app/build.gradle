@@ -191,31 +191,8 @@ def buildYggdrasilSelfTest = tasks.register("buildYggdrasilSelfTest", BuildYggdr
     }
 }
 
-def buildYggdrasilCaClient = tasks.register("buildYggdrasilCaClient", BuildYggdrasilExecutableAssetsTask) {
-    group = "build"
-    description = "Builds the arm64-v8a CA trust client and Manager inventory protocol."
-    assetsDirectory.set(layout.buildDirectory.dir("generated/yggdrasilCa/assets"))
-    def cppDir = file("src/main/cpp")
-    inputs.files("src/main/cpp/ygg_ca_manager.cpp", "src/main/cpp/yggdrasil_ca_client.cpp",
-            "src/main/cpp/yggdrasil_ca_paths.h", "src/main/cpp/yggdrasil.h")
-    inputs.property("ndkDirectory", selfTestNdkDirectory.map { it.asFile.absolutePath })
-    doFirst {
-        def ndkDir = selfTestNdkDirectory.get().asFile
-        def osName = System.getProperty("os.name").toLowerCase(Locale.ROOT)
-        def isWindows = osName.contains("windows")
-        def hostTag = isWindows ? "windows-x86_64" : (osName.contains("mac") ? "darwin-x86_64" : "linux-x86_64")
-        def compiler = new File(ndkDir, "toolchains/llvm/prebuilt/${hostTag}/bin/${isWindows ? 'clang++.exe' : 'clang++'}")
-        def output = assetsDirectory.file("yggdrasil_ca/arm64-v8a/yggdrasil_ca").get().asFile
-        output.parentFile.mkdirs()
-        commandLine(compiler.absolutePath, "--target=aarch64-linux-android24", "-std=c++17",
-                "-O2", "-fPIE", "-pie", "-static-libstdc++", "-I", cppDir.absolutePath,
-                "-o", output.absolutePath, new File(cppDir, "ygg_ca_manager.cpp").absolutePath)
-    }
-}
-
 androidComponents {
     onVariants(selector().all()) { variant ->
         variant.sources.assets.addGeneratedSourceDirectory(buildYggdrasilSelfTest) { it.assetsDirectory }
-        variant.sources.assets.addGeneratedSourceDirectory(buildYggdrasilCaClient) { it.assetsDirectory }
     }
 }

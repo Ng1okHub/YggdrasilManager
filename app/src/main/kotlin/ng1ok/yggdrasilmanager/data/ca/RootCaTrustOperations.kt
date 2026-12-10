@@ -1,88 +1,168 @@
 package ng1ok.yggdrasilmanager.data.ca
 
+import android.content.ComponentName
 import android.content.Context
-import com.topjohnwu.superuser.Shell
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.RemoteException
+import com.topjohnwu.superuser.ipc.RootService
+import java.io.BufferedReader
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import ng1ok.yggdrasilmanager.root.IRootCaTrustService
+import ng1ok.yggdrasilmanager.root.RootCaTrustService
 
-/** Runs the bundled upstream CA client in a serialized root shell. */
+/** Forwards CA operations to the libsu root service and reads its streamed results. */
 class RootCaTrustOperations(context: Context) : CaTrustOperations {
-    private val assets = context.applicationContext.assets
-    private val deploymentState = context.applicationContext.getSharedPreferences("ca_trust_client", Context.MODE_PRIVATE)
-    private val mutex = Mutex()
-    private var executable: String? = null
+    private val appContext = context.applicationContext ?: context
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val connectionLock = Any()
+    private val serviceIntent = Intent(appContext, RootCaTrustService::class.java)
+    private val operationMutex = Mutex()
 
-    override suspend fun certificates(userId: Int): List<UserCertificate> {
-        require(userId in 0..21474)
-        return parseUserCertificates(run("manager-certificates $userId"), userId)
-    }
+    @Volatile
+    private var remote: IRootCaTrustService? = null
+    private var binding = false
+    private var ready = CompletableDeferred<IRootCaTrustService>()
 
+    /**
+     * Reads and parses the current Android user's installed CA inventory.
+     * @param userId Android user whose CA inventory is read.
+     * @return Parsed certificates, including entries that could not be decoded.
+     */
+    override suspend fun certificates(userId: Int): List<UserCertificate> =
+        parseUserCertificates(run { certificates(userId) }, userId)
+
+    /**
+     * Reads live rules for each distinct UID in [uids].
+     * @param uids Android UIDs to query.
+     * @return Snapshot containing the queried UIDs and their aliases.
+     */
     override suspend fun rules(uids: Set<Int>): CaRuleSnapshot {
         require(uids.all { it > 0 })
         if (uids.isEmpty()) return CaRuleSnapshot()
-        return parseCaRules(run("manager-list ${uids.sorted().joinToString(" ")}"), uids)
+        return parseCaRules(run { rules(uids.sorted().toIntArray()) }, uids)
     }
 
+    /**
+     * Replaces [uid]'s CA rules using the current user's installed certificates.
+     * @param uid Android UID whose rules are replaced.
+     * @param repairPermissions Whether to repair CA store permissions and SELinux labels.
+     */
     override suspend fun sync(uid: Int, repairPermissions: Boolean) {
         require(uid > 0)
-        run("sync --uid $uid" + if (repairPermissions) " --repair-permissions" else "")
+        run { sync(uid, repairPermissions) }
     }
 
+    /**
+     * Removes [uid]'s CA rules and manager-owned certificate copies.
+     * @param uid Android UID whose rules are removed.
+     */
     override suspend fun clear(uid: Int) {
         require(uid > 0)
-        run("clear --uid $uid")
+        run { clear(uid) }
     }
 
-    private suspend fun run(arguments: String): List<String> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val shell = Shell.getShell()
-            check(shell.isRoot) { "需要 Root 權限才能管理 CA trust" }
-            val path = executable ?: deploy(shell).also { executable = it }
-            execute(shell, "'$path' $arguments")
+    private suspend fun run(request: IRootCaTrustService.() -> ParcelFileDescriptor): List<String> =
+        withContext(Dispatchers.IO) {
+            operationMutex.withLock {
+                val descriptor = try {
+                    request(awaitRemote())
+                } catch (failure: RemoteException) {
+                    connectionFailed(failure)
+                    throw IOException("Root CA trust 服務連線中斷", failure)
+                }
+                ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader(StandardCharsets.UTF_8).use {
+                    readResult(it)
+                }
+            }
         }
+
+    private fun readResult(reader: BufferedReader): List<String> {
+        val header = reader.readLine() ?: throw IOException("Root CA trust 服務未回傳結果")
+        val status = header.takeIf { it.startsWith("EXIT\t") }
+            ?.substringAfter('\t')?.toIntOrNull()
+            ?: throw IOException("Root CA trust 服務回傳格式錯誤")
+        val output = reader.readLines()
+        if (status != 0) {
+            val detail = output.joinToString("\n").take(1800)
+            throw IOException("CA trust 操作失敗（exit $status）。請確認 Yggdrasil 支援 CA trust。\n$detail")
+        }
+        return output
     }
 
-    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
-    private fun deploy(shell: Shell): String {
-        // A root-owned mktemp directory prevents other apps replacing the executable.
-        val directoryPattern = Regex("/data/local/tmp/ygg-ca\\.[A-Za-z0-9]+")
-        // Reuse this installation's private root directory across app restarts;
-        // otherwise /data/local/tmp would accumulate one binary per process.
-        val remembered = deploymentState.getString("directory", null)?.takeIf { it.matches(directoryPattern) }
-        val reusable = remembered?.takeIf { directory ->
+    private suspend fun awaitRemote(): IRootCaTrustService {
+        remote?.let { return it }
+        ensureBound()
+        val pending = synchronized(connectionLock) { remote?.let { return it } ?: ready }
+        return withTimeout(ROOT_SERVICE_BIND_TIMEOUT_MILLIS) { pending.await() }
+    }
+
+    private fun ensureBound() {
+        val shouldBind = synchronized(connectionLock) {
+            if (remote != null || binding) false else {
+                if (ready.isCompleted) ready = CompletableDeferred()
+                binding = true
+                true
+            }
+        }
+        if (!shouldBind) return
+        val bind = Runnable {
             try {
-                execute(shell, "test -d '$directory' && test ! -L '$directory' && stat -c %u:%a '$directory'")
-                    .singleOrNull()?.trim() == "0:700"
-            } catch (_: IOException) { false }
+                RootService.bind(serviceIntent, connection)
+            } catch (error: RuntimeException) {
+                connectionFailed(error)
+            }
         }
-        val directory = reusable ?: execute(shell, "mktemp -d /data/local/tmp/ygg-ca.XXXXXXXX")
-            .singleOrNull()?.trim()
-        check(directory != null && directory.matches(directoryPattern)) {
-            "無法建立 CA client 目錄"
-        }
-        val path = "$directory/client"
-        val payload = assets.open("yggdrasil_ca/arm64-v8a/yggdrasil_ca").use { it.readBytes() }
-        val encoded = kotlin.io.encoding.Base64.encode(payload)
-        // Stream a here-document through libsu: root need not read app-private files.
-        execute(shell, "base64 -d > '$path.new' <<'YGG_CA_PAYLOAD'\n$encoded\nYGG_CA_PAYLOAD")
-        val size = execute(shell, "chmod 700 '$path.new' && stat -c %s '$path.new'")
-            .singleOrNull()?.trim()?.toLongOrNull()
-        check(size == payload.size.toLong()) { "CA client 部署不完整" }
-        execute(shell, "mv -f '$path.new' '$path'")
-        deploymentState.edit().putString("directory", directory).apply()
-        return path
+        if (Looper.myLooper() == Looper.getMainLooper()) bind.run() else mainHandler.post(bind)
     }
 
-    private fun execute(shell: Shell, command: String): List<String> {
-        val result = shell.newJob().to(mutableListOf<String>(), mutableListOf<String>())
-            .add(command).exec()
-        if (!result.isSuccess) {
-            val detail = (result.err + result.out).joinToString("\n").take(1800)
-            throw IOException("CA trust 操作失敗（exit ${result.code}）。請確認 Yggdrasil 支援 CA trust。\n$detail")
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val connected = service?.let(IRootCaTrustService.Stub::asInterface)
+            if (connected == null) {
+                connectionFailed(IllegalStateException("Root CA trust 服務未回傳 Binder"))
+                return
+            }
+            synchronized(connectionLock) {
+                remote = connected
+                binding = false
+                if (!ready.isCompleted) ready.complete(connected)
+            }
         }
-        return result.out
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            connectionFailed(IllegalStateException("Root CA trust 服務連線中斷"))
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            connectionFailed(IllegalStateException("Root CA trust 服務綁定失效"))
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            connectionFailed(IllegalStateException("Root CA trust 服務拒絕綁定"))
+        }
+    }
+
+    private fun connectionFailed(error: Throwable) {
+        synchronized(connectionLock) {
+            remote = null
+            binding = false
+            if (!ready.isCompleted) ready.completeExceptionally(error)
+        }
+    }
+
+    private companion object {
+        const val ROOT_SERVICE_BIND_TIMEOUT_MILLIS = 10_000L
     }
 }

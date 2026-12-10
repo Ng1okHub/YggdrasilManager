@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdarg>
 #include <ctime>
 #include <set>
 #include <string>
@@ -23,6 +24,49 @@
 #include <vector>
 
 #include "yggdrasil_ca_paths.h"
+
+// RootService returns client output over a pipe; thread-local capture avoids
+// redirecting process-wide stdout while other root services are active.
+static thread_local std::string *ca_output_capture;
+
+static int ca_client_vprint(FILE *stream, const char *format, va_list arguments)
+{
+    if (!ca_output_capture)
+        return stream == stdout ? vprintf(format, arguments) : vfprintf(stream, format, arguments);
+
+    va_list measure;
+    va_copy(measure, arguments);
+    int length = vsnprintf(nullptr, 0, format, measure);
+    va_end(measure);
+    if (length < 0)
+        return length;
+    size_t start = ca_output_capture->size();
+    ca_output_capture->resize(start + static_cast<size_t>(length) + 1);
+    vsnprintf(ca_output_capture->data() + start, static_cast<size_t>(length) + 1, format, arguments);
+    ca_output_capture->resize(start + static_cast<size_t>(length));
+    return length;
+}
+
+static int ca_client_printf(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    int result = ca_client_vprint(stdout, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static int ca_client_fprintf(FILE *stream, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    int result = ca_client_vprint(stream, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+#define printf ca_client_printf
+#define fprintf ca_client_fprintf
 
 static_assert(sizeof(ygg_ca_request) == 32, "CA request ABI");
 static_assert(sizeof(ygg_ca_rule) == 512, "CA rule ABI");

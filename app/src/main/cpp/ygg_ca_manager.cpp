@@ -67,7 +67,7 @@ static int manager_rules(uint32_t uid)
 }
 
 /** Runs the upstream CLI or Manager's certificate/rule inventory as root. */
-int main(int argc, char **argv)
+static int ygg_ca_manager_main(int argc, char **argv)
 {
     if (getuid()) {
         fprintf(stderr, "CA trust requires root\n");
@@ -93,3 +93,34 @@ int main(int argc, char **argv)
     }
     return ygg_ca_client_main(argc, argv);
 }
+
+int ygg_ca_manager_run(const std::vector<std::string> &arguments, std::string *output)
+{
+    std::vector<char *> argv;
+    argv.reserve(arguments.size() + 1);
+    argv.push_back(const_cast<char *>("yggdrasil_ca"));
+    for (const std::string &argument : arguments)
+        argv.push_back(const_cast<char *>(argument.c_str()));
+
+    std::string captured;
+    struct CaptureReset {
+        std::string *previous;
+        ~CaptureReset() { ca_output_capture = previous; }
+    } reset{ca_output_capture};
+    ca_output_capture = &captured;
+    int result = ygg_ca_manager_main(static_cast<int>(argv.size()), argv.data());
+    if (output)
+        *output = std::move(captured);
+    return result;
+}
+
+#ifndef YGG_CA_LIBRARY
+int main(int argc, char **argv)
+{
+    std::vector<std::string> arguments;
+    arguments.reserve(static_cast<size_t>(argc > 0 ? argc - 1 : 0));
+    for (int i = 1; i < argc; ++i)
+        arguments.emplace_back(argv[i]);
+    return ygg_ca_manager_run(arguments, nullptr);
+}
+#endif
