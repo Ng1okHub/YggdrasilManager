@@ -22,7 +22,7 @@ import ng1ok.yggdrasilmanager.data.hidedbg.InstalledAppsSource
 import ng1ok.yggdrasilmanager.data.hidedbg.filterInstalledApps
 import ng1ok.yggdrasilmanager.data.hidedbg.findSharedUids
 
-/** Separates app selection, installed certificates and live kernel aliases. */
+/** Separates app selection, installed CAs, UID policies and the shared global policy. */
 data class CaTrustUiState(
     val apps: List<InstalledApp> = emptyList(),
     val selectedUids: Set<Int> = emptySet(),
@@ -30,6 +30,11 @@ data class CaTrustUiState(
     val rules: Map<Int, List<CaAlias>> = emptyMap(),
     val loadingRuleUids: Set<Int> = emptySet(),
     val failedRuleUids: Set<Int> = emptySet(),
+    /** Null means unknown; an empty list confirms that no global policy is installed. */
+    val globalRules: List<CaAlias>? = null,
+    val loadingGlobalRules: Boolean = false,
+    val globalRulesFailed: Boolean = false,
+    val sourceUserId: Int = 0,
     val certificates: List<UserCertificate> = emptyList(),
     val query: String = "",
     val filter: AppFilter = AppFilter.ALL,
@@ -48,6 +53,17 @@ data class CaTrustUiState(
     val sharedUids: Set<Int> get() = findSharedUids(apps)
     val selectedAppCount: Int get() = apps.count { it.uid in selectedUids }
     val selectedRulesKnown: Boolean get() = selectedUids.all { it in rules }
+    val globalRulesKnown: Boolean get() = globalRules != null
+    val canChangeGlobalRules: Boolean
+        get() = globalRulesKnown && !loading && !busy && !loadingGlobalRules && loadingRuleUids.isEmpty()
+
+    /** Merges known scopes for [uid]; UID rules win when virtual paths collide. */
+    fun effectiveRules(uid: Int): List<CaAlias>? {
+        val local = rules[uid] ?: return null
+        val global = globalRules ?: return null
+        val overriddenPaths = local.map(CaAlias::virtualPath).toSet()
+        return local + global.filterNot { it.virtualPath in overriddenPaths }
+    }
 }
 
 /** Loads live CA state and applies batch changes once per shared UID. */
@@ -56,17 +72,19 @@ class CaTrustViewModel(
     private val installedApps: InstalledAppsSource,
     private val userId: Int,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(CaTrustUiState())
+    private val _uiState = MutableStateFlow(CaTrustUiState(sourceUserId = userId))
     val uiState: StateFlow<CaTrustUiState> = _uiState.asStateFlow()
 
     init { refresh() }
 
-    /** Refreshes inventory, invalidates cached rules and reloads only selected UIDs. */
+    /** Refreshes inventory and global rules, reloading only selected UID policies. */
     fun refresh() {
-        if (_uiState.value.loading || _uiState.value.busy || _uiState.value.loadingRuleUids.isNotEmpty()) return
+        if (_uiState.value.loading || _uiState.value.busy || _uiState.value.loadingGlobalRules ||
+            _uiState.value.loadingRuleUids.isNotEmpty()) return
         _uiState.update {
             it.copy(loading = true, errors = emptyList(), appsKnown = false,
-                rules = emptyMap(), failedRuleUids = emptySet(), certificatesKnown = false)
+                rules = emptyMap(), failedRuleUids = emptySet(), certificatesKnown = false,
+                globalRules = null, globalRulesFailed = false)
         }
         viewModelScope.launch {
             try {
@@ -78,6 +96,7 @@ class CaTrustViewModel(
                     }
                 }
                 loadCertificates()
+                loadGlobalRules()
                 loadRules(_uiState.value.selectedUids)
             } finally { _uiState.update { it.copy(loading = false) } }
         }
@@ -106,6 +125,20 @@ class CaTrustViewModel(
         _uiState.update { it.copy(loadingRuleUids = it.loadingRuleUids + uid, failedRuleUids = it.failedRuleUids - uid) }
         viewModelScope.launch { loadRules(setOf(uid)) }
     }
+
+    /** Retries global-rule reads independently of the installed-app inventory. */
+    fun requestGlobalRules() {
+        val state = _uiState.value
+        if (state.loading || state.busy || state.loadingGlobalRules) return
+        _uiState.update { it.copy(loadingGlobalRules = true, globalRulesFailed = false) }
+        viewModelScope.launch { loadGlobalRules() }
+    }
+
+    /** Syncs the current user's installed CAs once for all UIDs. */
+    fun syncGlobal() = mutateGlobal(clear = false)
+
+    /** Removes only the global scope and its managed PEM copies. */
+    fun clearGlobal() = mutateGlobal(clear = true)
 
     /** Clears the pending selection without changing any kernel rules. */
     fun clearSelection() { if (!_uiState.value.busy) _uiState.update { it.copy(selectedUids = emptySet()) } }
@@ -141,10 +174,45 @@ class CaTrustViewModel(
                 loadCertificates()
                 loadRules(targets)
                 _uiState.update {
-                    it.copy(message = "已${if (clear) "移除" else "同步"} $succeeded/${targets.size} 個 UID 的 CA 規則；請重新啟動目標 App。")
+                    val globalNote = if (clear && it.globalRules.orEmpty().isNotEmpty()) "全局規則仍會生效；" else ""
+                    it.copy(message = "已${if (clear) "移除" else "同步"} $succeeded/${targets.size} 個 UID 的 CA 規則；${globalNote}請重新啟動目標 App。")
                 }
             } finally { _uiState.update { it.copy(busy = false) } }
         }
+    }
+
+    private fun mutateGlobal(clear: Boolean) {
+        val state = _uiState.value
+        if (!state.canChangeGlobalRules) return
+        if (!clear && (!state.certificatesKnown || state.certificates.isEmpty())) return
+        _uiState.update { it.copy(busy = true, errors = emptyList(), message = null) }
+        viewModelScope.launch {
+            try {
+                val succeeded = attempt("全局 CA 規則${if (clear) "移除" else "同步"}失敗") {
+                    if (clear) operations.clearGlobal() else operations.syncGlobal(userId)
+                }
+                // Read back even on failure: publication may succeed before cleanup reports an error.
+                _uiState.update { it.copy(globalRules = null, certificatesKnown = false) }
+                loadCertificates()
+                loadGlobalRules()
+                if (succeeded) _uiState.update {
+                    it.copy(message = if (clear) "已移除全局 CA 規則；UID 專屬規則會保留。請重新啟動受影響的 App。"
+                        else "已同步全局 CA 規則，套用所有 UID。請重新啟動受影響的 App。")
+                }
+            } finally { _uiState.update { it.copy(busy = false) } }
+        }
+    }
+
+    private suspend fun loadGlobalRules() {
+        _uiState.update { it.copy(globalRules = null, loadingGlobalRules = true, globalRulesFailed = false,
+            errors = it.errors.filterNot { error -> error.startsWith(GLOBAL_RULES_READ_ERROR) }) }
+        try {
+            val succeeded = attempt("$GLOBAL_RULES_READ_ERROR（需要支援全局 CA 的 Yggdrasil 2.5.1 以上）") {
+                val rules = operations.globalRules()
+                _uiState.update { it.copy(globalRules = rules) }
+            }
+            if (!succeeded) _uiState.update { it.copy(globalRulesFailed = true) }
+        } finally { _uiState.update { it.copy(loadingGlobalRules = false) } }
     }
 
     private suspend fun loadCertificates() {
@@ -179,6 +247,8 @@ class CaTrustViewModel(
     }
 
     companion object {
+        private const val GLOBAL_RULES_READ_ERROR = "無法讀取全局 CA 規則"
+
         /** Creates a screen model backed by the application's serialized root client. */
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

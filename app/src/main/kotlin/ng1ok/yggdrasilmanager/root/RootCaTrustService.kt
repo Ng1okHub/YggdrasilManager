@@ -46,6 +46,15 @@ class RootCaTrustService : RootService() {
             require(uid > 0)
             return stream(arrayOf("clear", "--uid", uid.toString()))
         }
+
+        override fun globalRules(): ParcelFileDescriptor = stream(arrayOf("manager-list", "--global"))
+
+        override fun syncGlobal(userId: Int): ParcelFileDescriptor {
+            require(userId in 0..21474)
+            return stream(arrayOf("sync", "--global", "--source-dir", "/data/misc/user/$userId/cacerts-added"))
+        }
+
+        override fun clearGlobal(): ParcelFileDescriptor = stream(arrayOf("clear", "--global"))
     }
 
     override fun onBind(intent: Intent): IBinder {

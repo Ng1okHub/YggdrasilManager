@@ -36,4 +36,24 @@ interface IRootCaTrustService {
      * @return Pipe containing the exit status and diagnostic output.
      */
     ParcelFileDescriptor clear(int uid);
+
+    /**
+     * Reads global CA aliases independently of UID policies.
+     * @return Pipe containing the exit status and global rule snapshot.
+     */
+    ParcelFileDescriptor globalRules();
+
+    /**
+     * Replaces global aliases from the specified user's installed CA store.
+     * Global sync does not support permission repair.
+     * @param userId Android user whose certificates become the global policy.
+     * @return Pipe containing the exit status and diagnostic output.
+     */
+    ParcelFileDescriptor syncGlobal(int userId);
+
+    /**
+     * Removes global aliases and their managed PEM copies.
+     * @return Pipe containing the exit status and diagnostic output.
+     */
+    ParcelFileDescriptor clearGlobal();
 }

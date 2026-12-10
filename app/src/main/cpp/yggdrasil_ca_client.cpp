@@ -75,10 +75,12 @@ static int ca_usage()
 {
     fprintf(stderr,
         "Usage:\n"
-        "  yggdrasil_client ca sync --uid UID [--system-dir PATH] [--source-dir PATH] [--managed-dir PATH] [--dry-run | --repair-permissions]\n"
-        "  yggdrasil_client ca apply --uid UID [--managed-dir PATH] VIRTUAL BACKING [VIRTUAL BACKING ...] [--dry-run]\n"
-        "  yggdrasil_client ca list --uid UID\n"
-        "  yggdrasil_client ca clear --uid UID\n"
+        "  yggdrasil_client ca sync (--uid UID | --global) [--system-dir PATH] [--source-dir PATH] [--managed-dir PATH] [--dry-run | --repair-permissions]\n"
+        "  yggdrasil_client ca apply (--uid UID | --global) [--managed-dir PATH] VIRTUAL BACKING [VIRTUAL BACKING ...] [--dry-run]\n"
+        "  yggdrasil_client ca list (--uid UID | --global)\n"
+        "  yggdrasil_client ca clear (--uid UID | --global) [--managed-dir PATH]\n"
+        "Global sync requires --source-dir and does not support --repair-permissions.\n"
+        "Backing files must be readable by every target UID.\n"
         "Stop the target app before changing rules; restart it afterwards.\n");
     return 2;
 }
@@ -525,6 +527,8 @@ static bool ca_ensure_directory(const std::string &path)
 
 static std::string ca_default_managed_dir(uint32_t uid)
 {
+    if (uid == YGG_CA_GLOBAL_UID)
+        return "/data/misc/user/0/cacerts-added/.yggdrasil-pem-global";
     return "/data/misc/user/" + std::to_string(uid / 100000) +
            "/cacerts-added/.yggdrasil-pem-uid-" + std::to_string(uid);
 }
@@ -902,8 +906,19 @@ static int ca_plan_managed(uint32_t uid, std::string system_dir,
     std::vector<ca_store> stores;
     std::vector<ca_managed_certificate> certificates;
     std::vector<std::string> source_names;
-    std::string removed_dir = "/data/misc/user/" + std::to_string(uid / 100000) +
-                              "/cacerts-removed";
+    std::string removed_dir;
+
+    if (uid == YGG_CA_GLOBAL_UID) {
+        const std::string added_suffix = "/cacerts-added";
+        if (source_dir.size() >= added_suffix.size() &&
+            source_dir.compare(source_dir.size() - added_suffix.size(),
+                               added_suffix.size(), added_suffix) == 0)
+            removed_dir = source_dir.substr(0, source_dir.size() - added_suffix.size()) +
+                          "/cacerts-removed";
+    } else {
+        removed_dir = "/data/misc/user/" + std::to_string(uid / 100000) +
+                      "/cacerts-removed";
+    }
 
     if (system_dir.empty()) {
         stores.push_back({YGG_CA_SYSTEM_DIR, {}});
@@ -984,12 +999,17 @@ static int ca_plan_managed(uint32_t uid, std::string system_dir,
                         name.c_str(), store.directory.c_str());
                 return -1;
             }
-            int removed = ca_present(removed_dir + "/" + candidate);
+            int removed = removed_dir.empty() ? 0 :
+                          ca_present(removed_dir + "/" + candidate);
             if (removed < 0)
                 return -1;
             if (removed) {
-                fprintf(stderr, "CA slot %s is marked removed for user %u; restore it before syncing\n",
-                        candidate.c_str(), uid / 100000);
+                if (uid == YGG_CA_GLOBAL_UID)
+                    fprintf(stderr, "CA slot %s is marked removed in the source user's store; restore it before syncing\n",
+                            candidate.c_str());
+                else
+                    fprintf(stderr, "CA slot %s is marked removed for user %u; restore it before syncing\n",
+                            candidate.c_str(), uid / 100000);
                 return -1;
             }
             if (ca_add_rule(rules, store.directory + "/" + candidate, published))
@@ -1024,6 +1044,7 @@ static long ca_request(uint32_t op, uint32_t uid, std::vector<ygg_ca_rule> *rule
 int ygg_ca_client_main(int argc, char **argv)
 {
     uint32_t uid = 0;
+    bool global = false;
     bool dry_run = false;
     bool repair_permissions = false;
     std::string system_dir;
@@ -1043,6 +1064,8 @@ int ygg_ca_client_main(int argc, char **argv)
             dry_run = true;
         } else if (option == "--repair-permissions") {
             repair_permissions = true;
+        } else if (option == "--global" && !global) {
+            global = true;
         } else if (option == "--uid" && i + 1 < argc) {
             char *end;
             const char *value = argv[++i];
@@ -1064,11 +1087,15 @@ int ygg_ca_client_main(int argc, char **argv)
             return ca_usage();
         }
     }
-    if (!uid || (dry_run && repair_permissions))
+    if ((global ? uid != 0 : uid == 0) || (dry_run && repair_permissions) ||
+        (global && repair_permissions))
         return ca_usage();
+    uint32_t policy_uid = global ? YGG_CA_GLOBAL_UID : uid;
 
     if (action == "sync") {
         if (!paths.empty())
+            return ca_usage();
+        if (global && source_dir.empty())
             return ca_usage();
         if (source_dir.empty())
             source_dir = "/data/misc/user/" + std::to_string(uid / 100000) +
@@ -1076,10 +1103,10 @@ int ygg_ca_client_main(int argc, char **argv)
         if (repair_permissions && ca_repair_permissions(uid, source_dir))
             return 1;
         if (managed_dir.empty())
-            managed_dir = ca_default_managed_dir(uid);
+            managed_dir = ca_default_managed_dir(policy_uid);
         if (dry_run) {
             managed_dir += "/planned";
-            if (ca_plan_managed(uid, system_dir, source_dir, managed_dir, &rules,
+            if (ca_plan_managed(policy_uid, system_dir, source_dir, managed_dir, &rules,
                                 nullptr, false))
                 return 1;
         } else {
@@ -1088,7 +1115,7 @@ int ygg_ca_client_main(int argc, char **argv)
                         managed_dir.c_str());
                 return 1;
             }
-            if (ca_plan_managed(uid, system_dir, source_dir, generation, &rules,
+            if (ca_plan_managed(policy_uid, system_dir, source_dir, generation, &rules,
                                 &staged, true)) {
                 ca_discard_generation(generation, staged);
                 return 1;
@@ -1102,7 +1129,7 @@ int ygg_ca_client_main(int argc, char **argv)
             if (paths.empty() || paths.size() % 2)
                 return ca_usage();
             if (managed_dir.empty())
-                managed_dir = ca_default_managed_dir(uid);
+                managed_dir = ca_default_managed_dir(policy_uid);
             if (!dry_run && !ca_create_generation(managed_dir, &generation)) {
                 fprintf(stderr, "Unable to create managed CA generation under %s\n",
                         managed_dir.c_str());
@@ -1143,7 +1170,7 @@ int ygg_ca_client_main(int argc, char **argv)
             if (!paths.empty() || dry_run || !managed_dir.empty())
                 return ca_usage();
             rules.resize(YGG_CA_MAX_RULES);
-            long count = ca_request(YGG_CA_OP_QUERY, uid, &rules);
+            long count = ca_request(YGG_CA_OP_QUERY, policy_uid, &rules);
             if (count < 0)
                 return ca_error("CA query"), 1;
             rules.resize(count);
@@ -1151,7 +1178,7 @@ int ygg_ca_client_main(int argc, char **argv)
             return ca_usage();
         }
         if (action == "clear" && managed_dir.empty())
-            managed_dir = ca_default_managed_dir(uid);
+            managed_dir = ca_default_managed_dir(policy_uid);
     }
     if (action == "clear") {
         struct stat managed_stat;
@@ -1169,10 +1196,14 @@ int ygg_ca_client_main(int argc, char **argv)
         ca_discard_generation(generation, staged);
         return 1;
     }
-    for (const auto &rule : rules)
-        printf("uid=%u %s -> %s\n", uid, rule.virtual_path, rule.backing_path);
+    for (const auto &rule : rules) {
+        if (global)
+            printf("global %s -> %s\n", rule.virtual_path, rule.backing_path);
+        else
+            printf("uid=%u %s -> %s\n", uid, rule.virtual_path, rule.backing_path);
+    }
     if (action != "list" && !dry_run) {
-        if (ca_request(YGG_CA_OP_REPLACE, uid, &rules) < 0) {
+        if (ca_request(YGG_CA_OP_REPLACE, policy_uid, &rules) < 0) {
             if (!generation.empty())
                 ca_discard_generation(generation, staged);
             return ca_error("CA replace"), 1;
@@ -1187,8 +1218,13 @@ int ygg_ca_client_main(int argc, char **argv)
             fprintf(stderr, "Warning: unable to remove stale managed CA generations under %s\n",
                     managed_dir.c_str());
     }
-    printf("%s%zu CA aliases for UID %u\n",
-           dry_run ? "Planned " : action == "list" ? "Found " : "Published ",
-           rules.size(), uid);
+    if (global)
+        printf("%s%zu CA aliases for global scope\n",
+               dry_run ? "Planned " : action == "list" ? "Found " : "Published ",
+               rules.size());
+    else
+        printf("%s%zu CA aliases for UID %u\n",
+               dry_run ? "Planned " : action == "list" ? "Found " : "Published ",
+               rules.size(), uid);
     return 0;
 }

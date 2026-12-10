@@ -4,6 +4,10 @@
 
 Manager 版本遵循語意化版本規範（SemVer），與 Yggdrasil KPM 模組版本分開管理。Android 更新順序由 `version.properties` 中獨立且遞增的 `versionCode` 決定。
 
+## [尚未發佈]
+
+- 新增套用所有 UID 的全局 CA trust 同步、即時規則檢視與清除，支援 UID 專屬路徑優先與 Yggdrasil 2.5.1 相容性檢查。
+
 ## [1.1.0] - 2026-12-08
 
 - 新增每 App 使用者 CA trust 管理，支援批次選取、共用 UID 處理、憑證詳情與即時核心規則檢視。

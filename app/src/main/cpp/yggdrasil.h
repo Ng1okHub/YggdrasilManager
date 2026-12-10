@@ -46,7 +46,7 @@ typedef uint32_t u32;
 /* Version code returned by PR_YGGDRASIL_GET_VERSION: (major << 16) | (minor << 8) | patch */
 #define YGG_VERSION_MAJOR  2
 #define YGG_VERSION_MINOR  5
-#define YGG_VERSION_PATCH  0
+#define YGG_VERSION_PATCH  1
 #define YGG_VERSION_CODE   ((YGG_VERSION_MAJOR << 16) | (YGG_VERSION_MINOR << 8) | YGG_VERSION_PATCH)
 
 #define YGG__STR(x)        #x
@@ -54,11 +54,12 @@ typedef uint32_t u32;
 #define YGG_VERSION_STRING \
     YGG__XSTR(YGG_VERSION_MAJOR) "." YGG__XSTR(YGG_VERSION_MINOR) "." YGG__XSTR(YGG_VERSION_PATCH)
 
-/* CA trust ABI v1, shared with Yggdrasil 2.5.0's userspace client. */
 #define YGG_CA_ABI_VERSION           1U
 #define YGG_CA_PATH_MAX              256U
 #define YGG_CA_MAX_RULES             128U
 #define YGG_CA_MAX_UIDS              64U
+#define YGG_CA_GLOBAL_UID            ((u32)-1)
+#define YGG_CA_MAX_POLICIES          (YGG_CA_MAX_UIDS + 1U)
 #define YGG_CA_SYSTEM_DIR            "/system/etc/security/cacerts"
 #define YGG_CA_APEX_DIR              "/apex/com.android.conscrypt/cacerts"
 
@@ -72,8 +73,25 @@ struct ygg_ca_rule {
     char backing_path[YGG_CA_PATH_MAX];
 };
 
-/* Root only. REPLACE publishes all rules for one full Android UID atomically;
- * count=0 clears them. QUERY returns the count and copies into rules. */
+/*
+ * Root only; uid is the complete, nonzero Android UID or
+ * YGG_CA_GLOBAL_UID for the global policy. A UID policy takes precedence over
+ * the global policy for duplicate virtual paths. REPLACE atomically publishes
+ * count rules for that scope; count=0 clears it. QUERY returns the number of
+ * rules, copying them to rules only when count has enough capacity (otherwise
+ * ENOSPC). count=0/rules=0 queries the required capacity.
+ * size/version must match; reserved must be zero. rules is a userspace
+ * pointer encoded as uint64_t so native and compat callers share one layout.
+ *
+ * Virtual paths are exact hash filenames under either system CA directory.
+ * Only missing-file stat/access and ordinary read-only opens see aliases.
+ * Backing files keep the caller's DAC/SELinux checks and mount namespace.
+ * Backing bytes are unchanged: userspace must validate certificates and
+ * prepare managed PEM copies for PEM-only readers, preserving the sources.
+ * REPLACE publishes paths, not file contents; in-flight operations and open
+ * fds can outlive replacement. Userspace owns file preparation and cleanup.
+ * Directory enumeration and cached TLS trust are unaffected.
+ */
 struct ygg_ca_request {
     uint32_t size;
     uint32_t version;

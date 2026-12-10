@@ -4,6 +4,10 @@
 
 Manager versions follow Semantic Versioning and are independent of the Yggdrasil KPM module version. Android update ordering uses the separate, increasing `versionCode` in `version.properties`.
 
+## [Unreleased]
+
+- Add global CA trust sync, live rule inspection and clearing for all UIDs, with per-UID path precedence and Yggdrasil 2.5.1 compatibility checks.
+
 ## [1.1.0] - 2026-12-08
 
 - Add per-app user CA trust management with batch selection, shared UID handling, certificate details and live kernel rules.

@@ -50,7 +50,10 @@ static int manager_rules(uint32_t uid)
         return ca_error("CA query"), 1;
     if (count > YGG_CA_MAX_RULES)
         return 1;
-    printf("UID\t%u\t%ld\n", uid, count);
+    if (uid == YGG_CA_GLOBAL_UID)
+        printf("GLOBAL\t%ld\n", count);
+    else
+        printf("UID\t%u\t%ld\n", uid, count);
     rules.resize(count);
     for (const auto &rule : rules) {
         if (!ygg_ca_rule_valid(&rule))
@@ -60,8 +63,12 @@ static int manager_rules(uint32_t uid)
         // the missing bytes instead of reporting a successful certificate.
         if (!ca_read_certificate(rule.backing_path, &der))
             der.clear();
-        printf("RULE\t%u\t%s\t%s\t%s\n", uid, rule.virtual_path,
-               rule.backing_path, ca_base64_encode(der).c_str());
+        if (uid == YGG_CA_GLOBAL_UID)
+            printf("GLOBAL_RULE\t%s\t%s\t%s\n", rule.virtual_path,
+                   rule.backing_path, ca_base64_encode(der).c_str());
+        else
+            printf("RULE\t%u\t%s\t%s\t%s\n", uid, rule.virtual_path,
+                   rule.backing_path, ca_base64_encode(der).c_str());
     }
     return 0;
 }
@@ -73,7 +80,20 @@ static int ygg_ca_manager_main(int argc, char **argv)
         fprintf(stderr, "CA trust requires root\n");
         return 1;
     }
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--global"))
+            continue;
+        // Older kernels accept the sentinel as an ordinary UID but do not apply it globally.
+        constexpr long global_ca_version = (2L << 16) | (5L << 8) | 1L;
+        if (prctl(PR_YGGDRASIL_GET_VERSION, 0, 0, 0, 0) < global_ca_version) {
+            fprintf(stderr, "Global CA trust requires Yggdrasil 2.5.1 or newer\n");
+            return 1;
+        }
+        break;
+    }
     if (argc >= 2 && !strcmp(argv[1], "manager-list")) {
+        if (argc == 3 && !strcmp(argv[2], "--global"))
+            return manager_rules(YGG_CA_GLOBAL_UID);
         if (argc < 3)
             return 2;
         for (int i = 2; i < argc; ++i) {

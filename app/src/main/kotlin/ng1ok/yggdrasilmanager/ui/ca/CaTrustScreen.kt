@@ -5,6 +5,8 @@ import android.widget.ImageView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
@@ -70,16 +72,18 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import ng1ok.yggdrasilmanager.data.ca.CaAlias
 import ng1ok.yggdrasilmanager.data.ca.UserCertificate
 import ng1ok.yggdrasilmanager.data.hidedbg.AppFilter
 import ng1ok.yggdrasilmanager.data.hidedbg.InstalledApp
 
-/** Manages per-app CA aliases and displays the current Android user's installed CAs. */
+/** Manages UID and global CA policies and displays the current user's installed CAs. */
 @Composable
 fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Factory)) {
     val state by vm.uiState.collectAsState()
     var tab by rememberSaveable { mutableStateOf(0) }
     var pendingClear by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var pendingGlobalClear by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var certificate by remember { mutableStateOf<UserCertificate?>(null) }
     var ruleApp by remember { mutableStateOf<InstalledApp?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -92,21 +96,20 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
                         Text("使用者 CA trust", style = MaterialTheme.typography.titleMedium)
-                        Text("將已安裝的使用者 CA 套用至指定 App", style = MaterialTheme.typography.bodyMedium,
+                        Text("將使用者 CA 套用至指定 App 或所有 UID", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = vm::refresh,
-                        enabled = !state.loading && !state.busy && state.loadingRuleUids.isEmpty()) {
-                        Icon(Icons.Default.Refresh, "重新整理 App、CA 與所選規則")
+                        enabled = !state.loading && !state.busy && !state.loadingGlobalRules && state.loadingRuleUids.isEmpty()) {
+                        Icon(Icons.Default.Refresh, "重新整理 App、CA、全局與所選規則")
                     }
                 }
                 TabRow(selectedTabIndex = tab) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("目標 App") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = {
-                        Text("使用者 CA${if (state.certificatesKnown) " (${state.certificates.size})" else ""}")
-                    })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("全局規則") })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("使用者 CA") })
                 }
-                AnimatedVisibility(state.loading || state.busy || state.loadingRuleUids.isNotEmpty()) {
+                AnimatedVisibility(state.loading || state.busy || state.loadingGlobalRules || state.loadingRuleUids.isNotEmpty()) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 if (tab == 0) {
@@ -114,7 +117,17 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                         modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        item { Text("共用 UID 的 App 會一起生效。變更前請先停止目標 App，完成後重新啟動。",
+                        item {
+                            Surface(onClick = { tab = 1 }, shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(globalRuleStatus(state), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "管理全局規則", Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        item { Text("此頁管理 UID 專屬規則；共用 UID 的 App 會一起生效。變更前先停止目標 App，完成後重新啟動。",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         item {
                             OutlinedTextField(value = state.query, onValueChange = vm::setQuery,
@@ -141,18 +154,10 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                         items(state.visibleApps, key = InstalledApp::packageName) { app ->
                             AppRow(app = app, selected = app.uid in state.selectedUids,
                                 shared = app.uid in state.sharedUids,
-                                status = when {
-                                    app.uid in state.loadingRuleUids -> "正在讀取規則…"
-                                    app.uid in state.failedRuleUids -> "規則狀態未知"
-                                    app.uid !in state.rules -> "尚未查詢 · 點此查看規則"
-                                    else -> {
-                                        val aliases = state.rules[app.uid].orEmpty()
-                                        if (aliases.isEmpty()) "未套用" else "已套用 ${aliases.size} 個 CA alias" +
-                                            if (aliases.any { it.sha256 == null }) " · 含無法讀取的 CA" else ""
-                                    }
-                                },
-                                applied = state.rules[app.uid].orEmpty().isNotEmpty(),
-                                warning = state.rules[app.uid].orEmpty().any { it.sha256 == null },
+                                status = appRuleStatus(state, app.uid),
+                                applied = state.rules[app.uid].orEmpty().isNotEmpty() || state.globalRules.orEmpty().isNotEmpty(),
+                                warning = (state.effectiveRules(app.uid) ?: (state.rules[app.uid].orEmpty() +
+                                    state.globalRules.orEmpty())).any { it.sha256 == null },
                                 enabled = state.appsKnown && !state.loading && !state.busy,
                                 modifier = Modifier.animateItem(),
                                 onToggle = { vm.toggleUid(app.uid) },
@@ -172,7 +177,7 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                                 OutlinedButton(onClick = { pendingClear = true }, modifier = Modifier.weight(1f),
                                     enabled = state.appsKnown && state.selectedRulesKnown && !state.busy && !state.loading &&
                                         state.selectedUids.isNotEmpty()) {
-                                    Text("移除規則")
+                                    Text("移除專屬規則")
                                 }
                                 Button(onClick = { pendingClear = false }, modifier = Modifier.weight(1f),
                                     enabled = state.appsKnown && state.selectedRulesKnown && state.certificatesKnown &&
@@ -181,19 +186,23 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                             }
                         }
                     }
+                } else if (tab == 1) {
+                    GlobalRulesPanel(state, Modifier.weight(1f), onRetry = vm::requestGlobalRules,
+                        onSync = { pendingGlobalClear = false }, onClear = { pendingGlobalClear = true })
                 } else {
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { Text("列出目前 Android 使用者已安裝的 CA。新增或移除 CA 後，請重新同步目標 App。",
+                        item { Text("列出目前 Android 使用者已安裝的 CA。新增或移除 CA 後，請重新同步使用中的 UID 或全局規則。",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         items(state.errors) { ErrorText(it) }
                         if (state.certificatesKnown && state.certificates.isEmpty()) {
                             item { Text("尚未安裝使用者 CA", style = MaterialTheme.typography.titleMedium) }
                         }
                         items(state.certificates, key = UserCertificate::path) { cert ->
-                            val applied = if (state.rules.isNotEmpty() && cert.sha256.isNotBlank()) state.rules.count { (_, rules) ->
-                                rules.any { it.sha256 == cert.sha256 }
-                            } else null
+                            val applied = if (state.rules.isNotEmpty() && cert.sha256.isNotBlank())
+                                state.rules.keys.count { uid ->
+                                    (state.effectiveRules(uid) ?: state.rules[uid].orEmpty()).any { it.sha256 == cert.sha256 }
+                                } else null
                             Surface(onClick = { certificate = cert }, shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -202,10 +211,13 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                                     Text(cert.error ?: certificateValidity(cert), color = if (cert.error != null)
                                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodyMedium)
+                                    Text(certificateGlobalStatus(state, cert),
+                                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                     Text(when {
                                         cert.sha256.isBlank() -> "套用狀態未知"
-                                        applied == null -> "尚未查詢 App 規則"
-                                        else -> "已查詢 ${state.rules.size} 個 UID，其中 $applied 個已套用"
+                                        applied == null -> "尚未查詢 UID 專屬規則"
+                                        !state.globalRulesKnown -> "已查詢 ${state.rules.size} 個 UID，其中 $applied 個專屬規則含此 CA；全局未知"
+                                        else -> "已查詢 ${state.rules.size} 個 UID，其中 $applied 個含此 CA（含全局）"
                                     },
                                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 }
@@ -217,11 +229,12 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
         }
     }
     pendingClear?.let { clear ->
-        AlertDialog(onDismissRequest = { pendingClear = null }, title = { Text(if (clear) "移除 CA 規則" else "同步使用者 CA") },
+        AlertDialog(onDismissRequest = { pendingClear = null }, title = { Text(if (clear) "移除 UID 專屬規則" else "同步使用者 CA") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("將${if (clear) "移除" else "同步"} ${state.selectedAppCount} 個 App（${state.selectedUids.size} 個 UID）的 CA 規則。")
-                    Text(if (clear) "已安裝的使用者 CA 會保留。" else "現有規則將由目前使用者 CA 清單取代。")
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("將${if (clear) "移除" else "同步"} ${state.selectedAppCount} 個 App（${state.selectedUids.size} 個 UID）的專屬 CA 規則。")
+                    Text(if (clear) "已安裝的使用者 CA 會保留。" else "現有專屬規則將由目前使用者 CA 清單取代。")
+                    if (state.globalRules.orEmpty().isNotEmpty()) Text("全局規則仍會生效；相同路徑以 UID 專屬規則優先。")
                     Text("請先停止目標 App，完成後重新啟動。")
                     if (!clear) {
                         Row(Modifier.toggleable(state.repairPermissions, role = Role.Checkbox,
@@ -238,6 +251,28 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                 if (clear) vm.clearSelected() else vm.syncSelected()
             }) { Text(if (clear) "移除規則" else "同步 CA") } },
             dismissButton = { TextButton(onClick = { pendingClear = null }) { Text("取消") } })
+    }
+    pendingGlobalClear?.let { clear ->
+        AlertDialog(onDismissRequest = { pendingGlobalClear = null },
+            title = { Text(if (clear) "清除全局 CA 規則" else "同步全局 CA") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (clear) "將清除套用所有 UID 的全局 CA 規則與其 managed PEM 副本。"
+                        else "將以目前 Android 使用者（${state.sourceUserId}）已安裝的 CA，取代套用所有 UID 的全局規則。")
+                    Text("UID 專屬規則與已安裝的使用者 CA 會保留。請先停止受影響的 App，完成後重新啟動。")
+                    if (!clear) Text("全局同步不提供權限修復；managed CA 路徑與憑證須能由所有目標 UID 讀取。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingGlobalClear = null
+                    if (clear) vm.clearGlobal() else vm.syncGlobal()
+                }, enabled = state.canChangeGlobalRules && (clear || (state.certificatesKnown && state.certificates.isNotEmpty()))) {
+                    Text(if (clear) "清除全局規則" else "同步全局 CA")
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingGlobalClear = null }) { Text("取消") } })
     }
     certificate?.let { cert ->
         DetailsDialog("CA 詳細資料", onDismiss = { certificate = null }) {
@@ -262,14 +297,112 @@ fun CaTrustScreen(vm: CaTrustViewModel = viewModel(factory = CaTrustViewModel.Fa
                     }
                 }
                 app.uid !in state.rules -> Text("尚未查詢規則")
-                state.rules[app.uid].orEmpty().isEmpty() -> Text("未套用 CA 規則")
+                state.rules[app.uid].orEmpty().isEmpty() -> Text("沒有 UID 專屬規則")
             }
-            state.rules[app.uid].orEmpty().forEach { alias ->
-                Text("${alias.virtualPath}\n→ ${alias.backingPath}\nSHA-256\n${alias.sha256 ?: "無法讀取 backing CA"}")
+            if (state.rules[app.uid].orEmpty().isNotEmpty()) Text("UID 專屬規則", style = MaterialTheme.typography.titleSmall)
+            state.rules[app.uid].orEmpty().forEach { AliasDetails(it) }
+            Text("全局規則", style = MaterialTheme.typography.titleSmall)
+            if (!state.globalRulesKnown) {
+                Text(if (state.loadingGlobalRules) "正在讀取全局規則…" else "全局規則狀態未知")
+                TextButton(onClick = vm::requestGlobalRules,
+                    enabled = !state.loading && !state.busy && !state.loadingGlobalRules) { Text("重試全局規則") }
+            } else {
+                val overridden = state.rules[app.uid].orEmpty().map(CaAlias::virtualPath).toSet()
+                val inherited = state.globalRules.orEmpty().filterNot { it.virtualPath in overridden }
+                if (inherited.isEmpty()) Text(if (state.globalRules.orEmpty().isEmpty()) "沒有全局規則"
+                    else "全局規則的路徑皆已由 UID 專屬規則覆蓋")
+                inherited.forEach { AliasDetails(it) }
             }
-            Text("此處顯示核心 alias 規則；App 自訂 trust store 或 certificate pinning 仍可能拒絕連線。")
+            Text("相同路徑以 UID 專屬規則優先。App 自訂 trust store 或 certificate pinning 仍可能拒絕連線。")
         }
     }
+}
+
+@Composable
+private fun GlobalRulesPanel(state: CaTrustUiState, modifier: Modifier, onRetry: () -> Unit,
+    onSync: () -> Unit, onClear: () -> Unit) {
+    Column(modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(globalRuleStatus(state), style = MaterialTheme.typography.titleMedium)
+                        Text("套用所有 UID，包含系統 App 與其他 Android 使用者。同一路徑以 UID 專屬規則優先。",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Text("下次同步來源：目前 Android 使用者（${state.sourceUserId}）的 CA",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!state.globalRulesKnown && !state.loading && !state.loadingGlobalRules) {
+                            TextButton(onClick = onRetry, enabled = !state.busy) { Text("重試讀取全局規則") }
+                        }
+                    }
+                }
+            }
+            items(state.errors) { ErrorText(it) }
+            if (state.certificatesKnown && state.certificates.isEmpty()) {
+                item { Text("尚未安裝使用者 CA，可先到 Android 設定安裝；既有全局規則仍可清除。",
+                    style = MaterialTheme.typography.bodyMedium) }
+            }
+            items(state.globalRules.orEmpty(), key = CaAlias::virtualPath) { alias ->
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    SelectionContainer {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) { AliasDetails(alias) }
+                    }
+                }
+            }
+        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f), enabled = state.canChangeGlobalRules) {
+                    Text("清除全局規則")
+                }
+                Button(onClick = onSync, modifier = Modifier.weight(1f),
+                    enabled = state.canChangeGlobalRules && state.certificatesKnown && state.certificates.isNotEmpty()) {
+                    Text("同步全局 CA")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AliasDetails(alias: CaAlias) {
+    Text("${alias.virtualPath}\n→ ${alias.backingPath}\nSHA-256\n${alias.sha256 ?: "無法讀取 backing CA"}")
+}
+
+private fun globalRuleStatus(state: CaTrustUiState): String = when {
+    state.loadingGlobalRules || state.loading -> "正在讀取全局規則…"
+    state.globalRulesFailed -> "全局規則狀態未知"
+    !state.globalRulesKnown -> "全局規則尚未查詢"
+    state.globalRules.orEmpty().isEmpty() -> "未套用全局規則"
+    else -> "所有 UID 已套用 ${state.globalRules.orEmpty().size} 個全局 CA alias"
+}
+
+private fun appRuleStatus(state: CaTrustUiState, uid: Int): String {
+    val effective = state.effectiveRules(uid)
+    val localPaths = state.rules[uid].orEmpty().map(CaAlias::virtualPath).toSet()
+    val globalNote = when {
+        state.globalRules.orEmpty().isEmpty() -> ""
+        uid !in state.rules -> " · 全局已設定"
+        state.globalRules.orEmpty().any { it.virtualPath !in localPaths } -> " · 含全局規則"
+        else -> ""
+    }
+    return when {
+        uid in state.loadingRuleUids -> "正在讀取 UID 規則…$globalNote"
+        uid in state.failedRuleUids -> "UID 規則狀態未知$globalNote"
+        uid !in state.rules -> "UID 尚未查詢$globalNote · 點此查看"
+        effective == null -> "專屬 ${state.rules[uid].orEmpty().size} 個 alias · 全局狀態未知"
+        effective.isEmpty() -> "未套用"
+        else -> "已套用 ${effective.size} 個 CA alias$globalNote" +
+            if (effective.any { it.sha256 == null }) " · 含無法讀取的 CA" else ""
+    }
+}
+
+private fun certificateGlobalStatus(state: CaTrustUiState, cert: UserCertificate): String = when {
+    cert.sha256.isBlank() || !state.globalRulesKnown -> "全局套用狀態未知"
+    state.globalRules.orEmpty().any { it.sha256 == cert.sha256 } -> "已加入全局規則"
+    state.globalRules.orEmpty().any { it.sha256 == null } -> "全局套用狀態未知"
+    else -> "未加入全局規則"
 }
 
 @OptIn(ExperimentalLayoutApi::class)

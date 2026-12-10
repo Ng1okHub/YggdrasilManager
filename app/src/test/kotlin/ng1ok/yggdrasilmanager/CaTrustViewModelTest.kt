@@ -300,6 +300,7 @@ class CaTrustViewModelTest {
 
     private class FakeOperations : CaTrustOperations {
         val liveRules = mutableMapOf<Int, List<CaAlias>>()
+        var liveGlobalRules = emptyList<CaAlias>()
         val mutations = mutableListOf<String>()
         val queries = mutableListOf<Set<Int>>()
         var certs = listOf(UserCertificate(0, "12345678.0"))
@@ -319,6 +320,16 @@ class CaTrustViewModelTest {
             if (failQueryAfterMutation && mutations.isNotEmpty()) throw IOException("query unavailable")
             if (uids.any { it in failQueryUids }) throw IOException("query unavailable")
             return CaRuleSnapshot(uids.associateWith { liveRules[it].orEmpty() })
+        }
+        override suspend fun globalRules(): List<CaAlias> = liveGlobalRules
+        override suspend fun syncGlobal(userId: Int) {
+            mutations += "sync-global:$userId"
+            gate?.await()
+            liveGlobalRules = listOf(alias)
+        }
+        override suspend fun clearGlobal() {
+            mutations += "clear-global"
+            liveGlobalRules = emptyList()
         }
         override suspend fun sync(uid: Int, repairPermissions: Boolean) {
             mutations += "sync:$uid:$repairPermissions"

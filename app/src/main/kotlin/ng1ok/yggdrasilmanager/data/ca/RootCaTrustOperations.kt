@@ -73,6 +73,21 @@ class RootCaTrustOperations(context: Context) : CaTrustOperations {
         run { clear(uid) }
     }
 
+    /** Reads only the global scope; an empty list is a confirmed cleared policy. */
+    override suspend fun globalRules(): List<CaAlias> =
+        requireNotNull(parseCaRules(run { globalRules() }, emptySet(), includeGlobal = true).globalRules)
+
+    /** Publishes [userId]'s installed CAs globally without the unsupported permission-repair flag. */
+    override suspend fun syncGlobal(userId: Int) {
+        require(userId in 0..21474)
+        run { syncGlobal(userId) }
+    }
+
+    /** Clears the global policy and its managed PEM copies. */
+    override suspend fun clearGlobal() {
+        run { clearGlobal() }
+    }
+
     private suspend fun run(request: IRootCaTrustService.() -> ParcelFileDescriptor): List<String> =
         withContext(Dispatchers.IO) {
             operationMutex.withLock {

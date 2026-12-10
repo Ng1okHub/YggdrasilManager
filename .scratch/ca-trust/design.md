@@ -24,3 +24,18 @@
 已安裝 Debug APK 並在實機確認一般、選取、多選、長名稱及 130% 字體狀態；字體設定已還原為 100%。APKPure 的卡片由 314px 縮至 231px。實測選取／取消選取，以及從狀態入口開啟規則詳情；查看詳情保留選取。Kotlin 編譯與 Android lint 通過，沒有 CaTrustScreen 的 lint 問題。本次為局部視覺修改，由主 Agent 對實機截圖自檢，未獨立評審。
 
 截圖：`app-card-comparison.png` 為前後比較，`card-after.png` 為最終畫面；`card-selected.png`、`cards-multiselect.png`、`cards-list.png` 與 `cards-large-font.png` 保留各狀態證據。未修改 CA 同步或移除邏輯。
+
+## 2026-12-10 全局 CA 規則
+
+1. 使用者與任務：沿用 Android 手機介面，從目前使用者的 CA 清單發布全局規則，無需逐一選取 App；參考既有 Pixel 6 畫面。
+2. 主角與主動作：新增「全局規則」頁籤，首屏顯示範圍與即時規則，底部固定「同步全局 CA」，清除使用次要按鈕。
+3. 基線與偏離：保留現有 App 多選、搜尋、共用 UID 與兩種按鈕層級；全局使用獨立 scope，避免把全選 App 誤當全局。
+4. 方向：以即時規則為主體，App 頁面加入可前往全局頁籤的狀態列；規則詳情按 virtual path 處理 UID 優先。
+5. 字體、色彩、主視覺：沿用 Material 3 的 titleMedium、bodyMedium、labelLarge 與 surfaceContainerLow；使用既有主色與錯誤色，無新增圖像或視覺系統。
+6. 動效與狀態：沿用進度列收合、App 選取底色與排序動效；全局處理載入、未套用、已套用、未知／重試、空 CA 與操作後讀回。
+
+底層對照 `C:/Users/Administrator/Desktop/Yggdrasil/` 的 2.5.1 原始碼，同步 CA client 與 ABI header，保留 Manager 的 thread-local 輸出擷取。全局同步明確指定目前使用者的 source-dir，不傳 repair-permissions；managed-dir 沿用 client 全局預設，清除時不觸及各 UID 的副本。原生入口在全局操作前檢查版本，避免舊核心把 sentinel 當成普通 UID 而誤報全局套用成功。
+
+本次沿用既有頁面與局部元件風格，由主 Agent 檢查程式與既有基線截圖；未執行測試、未操作裝置 CA，未驗證實際視覺，未獨立評審，無視覺評分。
+
+編譯紀錄：以 Android Studio JBR 執行 :app:compileDebugKotlin 與 :app:externalNativeBuildDebug，Kotlin／AIDL 與 arm64 C++ 編譯通過；git diff --check 通過。未新增或執行測試案例，僅補齊既有 fake operations 的介面實作。
