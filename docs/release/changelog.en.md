@@ -6,6 +6,8 @@ Manager versions follow Semantic Versioning and are independent of the Yggdrasil
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-11
+
 - Add global CA trust sync, live rule inspection and clearing for all UIDs, with per-UID path precedence and Yggdrasil 2.5.1 compatibility checks.
 
 ## [1.1.0] - 2026-12-08
